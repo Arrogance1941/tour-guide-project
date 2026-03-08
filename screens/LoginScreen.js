@@ -16,7 +16,12 @@ export default function LoginScreen({ navigation }) {
     }
     try {
       const data = await login(username, password);
-      setUser({ userId: data.user_id, username });
+      await setUser({
+        userId: data.user_id,
+        username: data.username,
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token,
+      });
       navigation.navigate('Home');
     } catch (error) {
       Alert.alert('Login Failed', 'Invalid username or password.');

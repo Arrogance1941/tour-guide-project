@@ -34,7 +34,7 @@ export default function HomeScreen() {
   useEffect(() => {
     const fetchGuide = async () => {
       try {
-        const guides = await getTourGuides(user.userId);
+        const guides = await getTourGuides();
         if (guides.length > 0) {
           const g = guides[0];
           setGuide(g);
@@ -48,8 +48,8 @@ export default function HomeScreen() {
         console.error('Error fetching guide:', error);
       }
     };
-    if (user.userId) fetchGuide();
-  }, [user.userId]);
+    fetchGuide();
+  }, []);
 
   const onDayPress = (day) => {
     const newDates = { ...selectedDates };
@@ -65,7 +65,7 @@ export default function HomeScreen() {
     if (!guide) return;
     try {
       const busyDatesArray = Object.keys(selectedDates);
-      await updateTourGuide(guide.id, guide.name, guide.email, guide.contact, busyDatesArray, user.userId);
+      await updateTourGuide(guide.id, guide.name, guide.email, guide.contact, busyDatesArray);
       Alert.alert('Saved', 'Unavailable dates updated successfully.');
     } catch (error) {
       Alert.alert('Error', 'Failed to update unavailable dates.');
@@ -81,8 +81,8 @@ export default function HomeScreen() {
         {
           text: 'Log Out',
           style: 'destructive',
-          onPress: () => {
-            setUser({ userId: null, username: null });
+          onPress: async () => {
+            await setUser(null);
             navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
           },
         },

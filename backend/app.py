@@ -2,7 +2,13 @@ import os
 from flask import Flask, request, jsonify, send_from_directory
 from flask_sqlalchemy import SQLAlchemy
 from flask_cors import CORS
-from datetime import datetime
+from flask_jwt_extended import (
+    JWTManager, create_access_token, create_refresh_token,
+    jwt_required, get_jwt_identity
+)
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from datetime import datetime, timedelta
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
@@ -11,11 +17,20 @@ CORS(app)
 
 app.config['SQLALCHEMY_DATABASE_URI'] = 'mysql+pymysql://root:@localhost/tour_guide_db'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+app.config['JWT_SECRET_KEY'] = os.environ.get('JWT_SECRET_KEY', 'guideave-dev-secret-change-in-production-min-32-chars')
+app.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(minutes=15)
+app.config['JWT_REFRESH_TOKEN_EXPIRES'] = timedelta(days=30)
+app.config['JWT_DECODE_ALGORITHMS'] = ['HS256']
+app.config['MAX_CONTENT_LENGTH'] = 5 * 1024 * 1024  # 5 MB upload limit
 
 UPLOAD_FOLDER = os.path.join(os.path.dirname(__file__), 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+
 db = SQLAlchemy(app)
+jwt = JWTManager(app)
+limiter = Limiter(get_remote_address, app=app, default_limits=[])
+
 
 class User(db.Model):
     __tablename__ = 'Users'
@@ -24,6 +39,7 @@ class User(db.Model):
     email = db.Column(db.String(100), nullable=False, unique=True)
     password = db.Column(db.String(255), nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
 
 class TourGuide(db.Model):
     __tablename__ = 'Tour_Guides'
@@ -36,14 +52,16 @@ class TourGuide(db.Model):
     languages = db.Column(db.Text, nullable=True)
     profile_picture = db.Column(db.String(255), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
-
     user_id = db.Column(db.Integer, db.ForeignKey('Users.id'), nullable=False)
     user = db.relationship('User', backref=db.backref('tour_guides', lazy=True))
 
-# Creating the database tables inside an application context
+
 with app.app_context():
     db.create_all()
+
+
 @app.route('/signup', methods=['POST'])
+@limiter.limit("3 per minute")
 def signup():
     data = request.json
     username = data['username']
@@ -54,45 +72,62 @@ def signup():
     if user_exists:
         return jsonify({'message': 'User already exists!'}), 400
 
-    # Create the user
     new_user = User(username=username, email=email, password=password)
     db.session.add(new_user)
     db.session.commit()
 
-    # Create a basic tour guide record associated with the new user
     new_tour_guide = TourGuide(
-        name='',  # Placeholder name, user can update this later
-        email=email,  # Use the user's email as the initial tour guide email
-        contact='',  # Placeholder contact, user can update this later
-        busy_dates=None,  # No busy dates initially
-        user_id=new_user.id  # Associate with the new user
+        name='', email=email, contact='', busy_dates=None, user_id=new_user.id
     )
     db.session.add(new_tour_guide)
     db.session.commit()
 
-    return jsonify({'message': 'User and basic tour guide record created successfully!', 'user_id': new_user.id}), 201
+    access_token = create_access_token(identity=str(new_user.id))
+    refresh_token = create_refresh_token(identity=str(new_user.id))
+    return jsonify({
+        'message': 'Account created successfully!',
+        'user_id': new_user.id,
+        'username': username,
+        'access_token': access_token,
+        'refresh_token': refresh_token,
+    }), 201
+
 
 @app.route('/login', methods=['POST'])
+@limiter.limit("5 per minute")
 def login():
     data = request.json
     username = data['username']
     password = data['password']
 
     user = User.query.filter_by(username=username).first()
-
     if not user or not check_password_hash(user.password, password):
         return jsonify({'message': 'Invalid username or password!'}), 401
 
-    return jsonify({'message': 'Login successful!', 'user_id': user.id})
+    access_token = create_access_token(identity=str(user.id))
+    refresh_token = create_refresh_token(identity=str(user.id))
+    return jsonify({
+        'message': 'Login successful!',
+        'user_id': user.id,
+        'username': user.username,
+        'access_token': access_token,
+        'refresh_token': refresh_token,
+    })
+
+
+@app.route('/refresh', methods=['POST'])
+@jwt_required(refresh=True)
+def refresh():
+    user_id = get_jwt_identity()
+    access_token = create_access_token(identity=user_id)
+    return jsonify(access_token=access_token)
+
 
 @app.route('/tour_guides', methods=['GET'])
+@jwt_required()
 def get_tour_guides():
-    user_id = request.args.get('user_id')
-    query = TourGuide.query
-    if user_id:
-        query = query.filter_by(user_id=user_id)
-    tour_guides = query.all()
-    
+    user_id = int(get_jwt_identity())
+    tour_guides = TourGuide.query.filter_by(user_id=user_id).all()
     return jsonify([{
         'id': tg.id,
         'name': tg.name,
@@ -102,32 +137,36 @@ def get_tour_guides():
         'category': tg.category or '',
         'languages': tg.languages or '',
         'profile_picture': tg.profile_picture or None,
-        'user_id': tg.user_id
+        'user_id': tg.user_id,
     } for tg in tour_guides])
 
+
 @app.route('/tour_guide', methods=['POST'])
-def add_ttour_guide():
+@jwt_required()
+def add_tour_guide():
+    user_id = int(get_jwt_identity())
     data = request.json
     new_tour_guide = TourGuide(
         name=data['name'],
         email=data['email'],
         contact=data['contact'],
         busy_dates=','.join(data['busy_dates']) if 'busy_dates' in data else None,
-        user_id=data['user_id']  # Associate with the logged-in user
+        user_id=user_id,
     )
     db.session.add(new_tour_guide)
     db.session.commit()
     return jsonify({'message': 'Tour guide added successfully!'})
 
+
 @app.route('/tour_guide/<int:id>', methods=['PUT'])
+@jwt_required()
 def update_tour_guide(id):
+    user_id = int(get_jwt_identity())
     data = request.json
     tour_guide = TourGuide.query.get(id)
     if not tour_guide:
         return jsonify({'message': 'Tour guide not found!'}), 404
-
-    # Ensure that the tour guide belongs to the user attempting to update it
-    if tour_guide.user_id != data['user_id']:
+    if tour_guide.user_id != user_id:
         return jsonify({'message': 'Unauthorized access!'}), 403
 
     tour_guide.name = data.get('name', tour_guide.name)
@@ -143,23 +182,31 @@ def update_tour_guide(id):
     db.session.commit()
     return jsonify({'message': 'Tour guide updated successfully!'})
 
+
 @app.route('/tour_guide/<int:id>', methods=['DELETE'])
+@jwt_required()
 def delete_tour_guide(id):
-    data = request.json
+    user_id = int(get_jwt_identity())
     tour_guide = TourGuide.query.get(id)
     if not tour_guide:
         return jsonify({'message': 'Tour guide not found!'}), 404
-
-    # Ensure that the tour guide belongs to the user attempting to delete it
-    if tour_guide.user_id != data['user_id']:
+    if tour_guide.user_id != user_id:
         return jsonify({'message': 'Unauthorized access!'}), 403
 
     db.session.delete(tour_guide)
     db.session.commit()
     return jsonify({'message': 'Tour guide deleted successfully!'})
 
+
 @app.route('/upload_profile_picture/<int:guide_id>', methods=['POST'])
+@jwt_required()
 def upload_profile_picture(guide_id):
+    user_id = int(get_jwt_identity())
+    tour_guide = TourGuide.query.get(guide_id)
+    if not tour_guide:
+        return jsonify({'message': 'Guide not found'}), 404
+    if tour_guide.user_id != user_id:
+        return jsonify({'message': 'Unauthorized'}), 403
     if 'file' not in request.files:
         return jsonify({'message': 'No file provided'}), 400
     file = request.files['file']
@@ -167,15 +214,15 @@ def upload_profile_picture(guide_id):
         return jsonify({'message': 'No file selected'}), 400
     filename = secure_filename(f'profile_{guide_id}.jpg')
     file.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
-    tour_guide = TourGuide.query.get(guide_id)
-    if tour_guide:
-        tour_guide.profile_picture = filename
-        db.session.commit()
+    tour_guide.profile_picture = filename
+    db.session.commit()
     return jsonify({'message': 'Profile picture uploaded', 'filename': filename})
+
 
 @app.route('/uploads/<filename>')
 def serve_upload(filename):
     return send_from_directory(app.config['UPLOAD_FOLDER'], filename)
 
+
 if __name__ == '__main__':
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    app.run(host="0.0.0.0", port=5000, debug=False)

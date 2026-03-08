@@ -1,107 +1,120 @@
 import axios from 'axios';
 import { API_BASE_URL } from './config';
 
-axios.defaults.timeout = 10000; // 10 second timeout on all requests
+// Dedicated axios instance for all API calls
+const api = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: 10000,
+});
 
-export async function login(username, password) {
-  try {
-      const response = await axios.post(`${API_BASE_URL}/login`, {
-          username: username,
-          password: password
-      });
+// In-memory token store — access token never written to disk
+let _accessToken = null;
+let _refreshToken = null;
+let _onLogout = null;
 
-      return response.data; // Expecting response to include a success message and user_id
-  } catch (error) {
-      console.error('Login error:', error);
-      throw error;
+export const setAccessToken = (token) => { _accessToken = token; };
+export const setRefreshToken = (token) => { _refreshToken = token; };
+export const setLogoutCallback = (fn) => { _onLogout = fn; };
+
+// Attach JWT to every outgoing request
+api.interceptors.request.use((config) => {
+  if (_accessToken) {
+    config.headers.Authorization = `Bearer ${_accessToken}`;
   }
+  return config;
+});
+
+// On 401: try to refresh the access token, then retry the original request.
+// If refresh also fails, trigger logout.
+let _isRefreshing = false;
+let _failedQueue = [];
+
+const processQueue = (error, token = null) => {
+  _failedQueue.forEach(({ resolve, reject }) => {
+    if (error) reject(error);
+    else resolve(token);
+  });
+  _failedQueue = [];
+};
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const originalRequest = error.config;
+    if (error.response?.status === 401 && !originalRequest._retry) {
+      if (_isRefreshing) {
+        return new Promise((resolve, reject) => {
+          _failedQueue.push({ resolve, reject });
+        }).then((token) => {
+          originalRequest.headers.Authorization = `Bearer ${token}`;
+          return api(originalRequest);
+        });
+      }
+      originalRequest._retry = true;
+      _isRefreshing = true;
+      try {
+        const response = await axios.post(`${API_BASE_URL}/refresh`, {}, {
+          headers: { Authorization: `Bearer ${_refreshToken}` },
+          timeout: 10000,
+        });
+        const newToken = response.data.access_token;
+        setAccessToken(newToken);
+        processQueue(null, newToken);
+        originalRequest.headers.Authorization = `Bearer ${newToken}`;
+        return api(originalRequest);
+      } catch (refreshError) {
+        processQueue(refreshError, null);
+        if (_onLogout) _onLogout();
+        return Promise.reject(refreshError);
+      } finally {
+        _isRefreshing = false;
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
+// Auth
+export async function login(username, password) {
+  const response = await api.post('/login', { username, password });
+  return response.data;
 }
 
 export async function signup(username, email, password) {
-    try {
-        const response = await axios.post(`${API_BASE_URL}/signup`, {
-            username: username,
-            email: email,
-            password: password
-        });
-
-        return response.data; // Expecting response to include a success message and user_id
-    } catch (error) {
-        console.error('Signup error:', error);
-        throw error;
-    }
+  const response = await api.post('/signup', { username, email, password });
+  return response.data;
 }
 
-
-// Fetch tour guides associated with the logged-in user
-export const getTourGuides = async (user_id) => {
-  try {
-    const response = await axios.get(`${API_BASE_URL}/tour_guides`, {
-      params: { user_id }
-    });
-    return response.data;
-  } catch (error) {
-    console.error('Error fetching tour guides:', error);
-    throw error;
-  }
+// Tour guides — user identity comes from JWT, no user_id param needed
+export const getTourGuides = async () => {
+  const response = await api.get('/tour_guides');
+  return response.data;
 };
 
-// Add a new tour guide
-export const addTourGuide = async (name, email, contact, busy_dates, user_id) => {
-  try {
-    const response = await axios.post(`${API_BASE_URL}/tour_guide`, {
-      name,
-      email,
-      contact,
-      busy_dates,
-      user_id  // Pass the user_id to associate the tour guide with the logged-in user
-    });
-    return response.data;
-  } catch (error) {
-    console.error('Error adding tour guide:', error);
-    throw error;
-  }
+export const addTourGuide = async (name, email, contact, busy_dates) => {
+  const response = await api.post('/tour_guide', { name, email, contact, busy_dates });
+  return response.data;
 };
 
-// Update a tour guide
-export const updateTourGuide = async (id, name, email, contact, busy_dates, user_id, category, languages) => {
-  try {
-    const body = { name, email, contact, busy_dates, user_id };
-    if (category !== undefined) body.category = category;
-    if (languages !== undefined) body.languages = languages;
-    const response = await axios.put(`${API_BASE_URL}/tour_guide/${id}`, body);
-    return response.data;
-  } catch (error) {
-    console.error('Error updating tour guide:', error);
-    throw error;
-  }
+export const updateTourGuide = async (id, name, email, contact, busy_dates, category, languages) => {
+  const body = { name, email, contact, busy_dates };
+  if (category !== undefined) body.category = category;
+  if (languages !== undefined) body.languages = languages;
+  const response = await api.put(`/tour_guide/${id}`, body);
+  return response.data;
 };
 
-// Upload profile picture
+export const deleteTourGuide = async (id) => {
+  const response = await api.delete(`/tour_guide/${id}`);
+  return response.data;
+};
+
 export const uploadProfilePicture = async (guideId, imageUri) => {
-  try {
-    const formData = new FormData();
-    const filename = imageUri.split('/').pop();
-    formData.append('file', { uri: imageUri, name: filename, type: 'image/jpeg' });
-    const response = await axios.post(`${API_BASE_URL}/upload_profile_picture/${guideId}`, formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    });
-    return response.data;
-  } catch (error) {
-    console.error('Error uploading profile picture:', error);
-    throw error;
-  }
-};
-
-// Delete a tour guide
-export const deleteTourGuide = async (id, user_id) => {
-  try {
-    const response = await axios.delete(`${API_BASE_URL}/tour_guide/${id}`, {
-      data: { user_id }  // Pass the user_id to ensure only the correct user can delete the tour guide
-    });
-    return response.data;
-  } catch (error) {
-    console.error('Error deleting tour guide:', error);
-    throw error;
-  }
+  const formData = new FormData();
+  const filename = imageUri.split('/').pop();
+  formData.append('file', { uri: imageUri, name: filename, type: 'image/jpeg' });
+  const response = await api.post(`/upload_profile_picture/${guideId}`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return response.data;
 };

@@ -41,7 +41,7 @@ export default function ProfileScreen({ navigation }) {
   useEffect(() => {
     const fetchGuide = async () => {
       try {
-        const guides = await getTourGuides(user.userId);
+        const guides = await getTourGuides();
         if (guides.length > 0) {
           const g = guides[0];
           setGuide(g);
@@ -61,8 +61,8 @@ export default function ProfileScreen({ navigation }) {
         console.error('Error fetching profile:', error);
       }
     };
-    if (user.userId) fetchGuide();
-  }, [user.userId]);
+    fetchGuide();
+  }, []);
 
   const pickImage = async () => {
     const result = await ImagePicker.launchImageLibraryAsync({
@@ -107,7 +107,7 @@ export default function ProfileScreen({ navigation }) {
     if (!guide) return;
     setSaving(true);
     try {
-      await updateTourGuide(guide.id, name, email, contact, guide.busy_dates, user.userId, category, selectedLanguages);
+      await updateTourGuide(guide.id, name, email, contact, guide.busy_dates, category, selectedLanguages);
       setGuide({ ...guide, name, email, contact, category, languages: selectedLanguages.join(',') });
       setIsEditing(false);
       Alert.alert('Saved', 'Profile updated successfully.');

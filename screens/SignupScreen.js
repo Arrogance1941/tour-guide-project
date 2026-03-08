@@ -2,12 +2,14 @@ import React, { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, Image, Alert } from 'react-native';
 import 'nativewind';
 import { signup } from '../apiService';
+import { useAuth } from '../context/AuthContext';
 
 export default function SignupScreen({ navigation }) {
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const { setUser } = useAuth();
 
   const handleSignup = async () => {
     if (!username || !email || !password) {
@@ -19,9 +21,14 @@ export default function SignupScreen({ navigation }) {
       return;
     }
     try {
-      await signup(username, email, password);
-      Alert.alert('Success', 'Account created! Please log in.');
-      navigation.navigate('Login');
+      const data = await signup(username, email, password);
+      await setUser({
+        userId: data.user_id,
+        username: data.username,
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token,
+      });
+      navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
     } catch (error) {
       Alert.alert('Signup Failed', 'Could not create account. Please try again.');
     }
